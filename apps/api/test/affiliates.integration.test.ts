@@ -386,7 +386,7 @@ describe('affiliate links', () => {
       (await h.t.owner.query<{ id: string }>('SELECT id::text FROM app.affiliate_links LIMIT 1')).rows[0],
     ).id;
     await h.t.owner.query(
-      `INSERT INTO app.affiliate_click_tokens (link_id, created_on) VALUES ($1, current_date - $2::int), ($1, current_date)`,
+      `INSERT INTO app.affiliate_click_tokens (link_id, created_on) VALUES ($1, (now() AT TIME ZONE 'UTC')::date - $2::int), ($1, (now() AT TIME ZONE 'UTC')::date)`,
       [link, TOKEN_DAYS + 1],
     );
     const before = Number(
