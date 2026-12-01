@@ -48,6 +48,12 @@ export const FLAG_DEFAULTS = {
   ads_pacing: false,
   /** Organizations read noised topic demand with their own key (ADR 0033). */
   enterprise_analytics: false,
+  /** Razorpay payment links for ad credit and enterprise plans (ADR 0034). */
+  payments: false,
+  /** Finishing search queries with Graphinity's own trigram model, from public titles (ADR 0035). */
+  query_completion: false,
+  /** Labelled affiliate links on questions, through Graphinity's redirect (ADR 0036). */
+  affiliates: false,
   /** Dangerous actions need a sign-in from the last 5 minutes (ADR 0026). */
   step_up_auth: false,
 } as const;
@@ -63,8 +69,11 @@ export const REFRESH_MS = 30_000;
 
 export interface Flags {
   enabled(name: FlagName): boolean;
-  /** Whether it's on for this person: on, and inside its rollout ring if it has one (ADR 0028). */
-  enabledFor(name: FlagName, unit: string): boolean;
+  /**
+   * Whether it's on for this person: on, and inside its rollout ring if it has one (ADR 0028).
+   * A signed-out visitor (null) can't be kept in one ring, so a ringed switch is off for them.
+   */
+  enabledFor(name: FlagName, unit: string | null): boolean;
   /** Re-reads now. Resolves even when the database can't be reached. */
   refresh(): Promise<void>;
   stop(): void;
@@ -98,7 +107,7 @@ export function createFlags(
     enabledFor: (name, unit) => {
       if (!(values.get(name) ?? FLAG_DEFAULTS[name])) return false;
       const ring = rings.get(name) ?? null;
-      return ring === null || inRing(name, unit, ring);
+      return ring === null || (unit !== null && inRing(name, unit, ring));
     },
     refresh,
     stop: () => {

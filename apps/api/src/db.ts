@@ -1,4 +1,5 @@
 import { connectionSettings } from './db-target.ts';
+import { UnsafeRoleError } from './startup.ts';
 import pg from 'pg';
 
 export interface Queryable {
@@ -112,13 +113,13 @@ export function createDatabase(connectionString: string, options: DatabaseOption
       );
       const role = rows[0];
       if (!role) throw new Error('could not read the database role');
-      if (role.rolsuper) throw new Error('DATABASE_URL logs in as a superuser; use the restricted API role');
+      if (role.rolsuper) throw new UnsafeRoleError('DATABASE_URL logs in as a superuser; use the restricted API role');
       if (role.rolbypassrls)
-        throw new Error(
+        throw new UnsafeRoleError(
           'DATABASE_URL logs in as a role that can bypass row-level security; use the restricted API role',
         );
       if (role.owned > 0)
-        throw new Error('DATABASE_URL logs in as the role that owns the tables; use the restricted API role');
+        throw new UnsafeRoleError('DATABASE_URL logs in as the role that owns the tables; use the restricted API role');
     },
 
     close: () => pool.end(),

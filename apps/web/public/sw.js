@@ -12,7 +12,7 @@ self.addEventListener('push', event => {
   if (typeof message !== 'object' || message === null) return;
   // A problem with Graphinity itself, for moderators: opens the operations screen.
   if (message.kind === 'ops') {
-    if (!/^(slo|job):[a-z0-9:-]{1,60}$/.test(String(message.key))) return;
+    if (!/^(slo|job|rollout):[a-z0-9:_-]{1,80}$/.test(String(message.key))) return;
     event.waitUntil(
       self.registration.showNotification(String(message.title), {
         body: String(message.body),

@@ -196,6 +196,31 @@ The rest (`ads_behavioral`, `ads_measurement`, `ads_cross_device`, `ads_audience
 off until chosen. Anything that uses a person's data still needs an approved rule for their country above and the
 person's own yes.
 
+### Affiliate links (ADR 0036): off until an agreement and the privacy page
+
+Turn on with `UPDATE app.feature_flags SET enabled = true WHERE name = 'affiliates';` after an agreement with the shop
+or network and a line on the privacy page and terms. Add a program, give the network its `postbackKey` (shown once),
+then add links to questions. Click tokens are deleted after 90 days by a daily job.
+
+### Search suggestions (ADR 0035): off
+
+`query_completion` turns on `POST /search/complete`, which finishes queries with Graphinity's own trigram model from
+public titles. The model is rebuilt hourly while the switch is on, so suggestions start within the hour.
+
+### Payments (ADR 0034): off until the owner chooses to take money
+
+Built on Razorpay payment links; off. To turn on: a Razorpay account (SETUP-ACCOUNTS.md, Part L), the privacy page and
+terms updated (ADR 0034), then on Render set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and:
+
+```sql
+UPDATE app.feature_flags SET enabled = true, note = 'owner, <date>', updated_at = now() WHERE name = 'payments';
+-- What has been asked for and paid:
+SELECT purpose, status, amount_paise, amount_paid_paise, created_at, paid_at FROM app.payments ORDER BY id DESC LIMIT 50;
+```
+
+Switching it off stops new links at once; links already sent can still be paid, and the webhook still records them.
+To stop taking money entirely, also remove the keys (then webhooks are refused) and cancel open links in Razorpay.
+
 The ad click model (`name = 'ad-ctr'` in `app.ml_models`) trains in the daily run once `ads` is on and
 there are 20,000 impressions and 200 clicks in 30 days; each version's reason says how it compared.
 
@@ -288,14 +313,29 @@ It asks for a passphrase and writes an encrypted file to `~/graphinity-backups` 
 copies for long). Keep the passphrase in a password manager, not beside the files. It needs a `pg_dump` at least as new as the database
 (`brew install postgresql@17`, then `PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"`).
 
-**Nightly copies** (optional, free): `.github/workflows/backup.yml` runs once you add the secrets `BACKUP_DATABASE_URL` and `BACKUP_PASSPHRASE`.
-The encrypted copy is kept 30 days as a private artifact. SETUP-ACCOUNTS.md Part K has the clicks.
+**Nightly copies on GitHub don't run while the repository is public**, because anyone signed in to GitHub could download them. Make
+backups on your own computer with the command above, weekly and before every migration. Don't add the backup secrets to GitHub.
 
 **To check a backup is good** (do this once now, and after schema changes): `BACKUP_PASSPHRASE=… node scripts/db-restore.mjs <file> restore_check`, then look at it
 with `psql -h ~/.local/share/graphinity -p 54329 -U graphinity_owner restore_check`. It only ever restores to this computer.
 
-**To recover production:** stop the API on Render, restore with `pg_restore --clean --if-exists --no-owner -d "$MIGRATION_DATABASE_URL"` after decrypting
-with `openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000`, run `npm run db:migrate:remote`, then start the API. Sign-ins are in Supabase's `auth` schema, not in these backups.
+**To recover production:** stop the API on Render, decrypt with
+`BACKUP_PASSPHRASE=… node scripts/db-restore.mjs <file> --decrypt-to <new-file>` (checked before anything is written there), restore with
+`pg_restore --clean --if-exists --no-owner -d "$MIGRATION_DATABASE_URL" <new-file>`, delete the decrypted file, run `npm run db:migrate:remote`, then start the API. Sign-ins are in Supabase's `auth` schema, not in these backups.
+
+### The site says "Graphinity isn't responding"
+
+The **Uptime** workflow checks the live API twice a day from GitHub and fails, which emails you, when it doesn't answer.
+GitHub turns scheduled workflows off after 60 days without activity in a public repository: turn it back on under Actions.
+
+1. **Render** (dashboard → graphinity): if it says *Suspended*, free hours ran out. They reset on the 1st of the month.
+   Never add a card to lift it.
+2. **Supabase** (dashboard → your project): a free project is paused after about a week of low activity. Its address then
+   stops resolving and the API can't start. Click **Resume project** and wait until it's ready. Supabase says a paused project
+   can be restored for up to a year.
+3. The API keeps trying and comes back by itself within about a minute. If it doesn't, **Render → Manual Deploy → Restart service**.
+   Check `/health` says `ok`.
+4. **Cloudflare Worker** (keep-awake): make sure its cron trigger is still on, or both will sleep again.
 
 ### Reaching the database
 
@@ -313,7 +353,9 @@ summary, and `dist-manifest.json` with a SHA-256 of every website file. To check
 
 `POST /owner/rollouts { flag, ring }` moves a switch through 1%, 5%, 25%, 100%. Every 5 minutes the governor checks all
 requests; if they go bad (errors clearly over 1%, or p95 over 500 ms) it turns off every switch still in a ring, writes the
-audit log and alerts moderators. Only switches read per person use the ring (today: `step_up_auth`); the rest are all-or-nothing.
+audit log and alerts moderators. Only switches read per person use the ring (today: `step_up_auth` and `learned_search_ranking`); the rest are all-or-nothing.
+A ring on `learned_search_ranking` is the search model's canary: that share of signed-in people gets it, everyone else gets
+fusion. Signed-out visitors get it only once it has no ring.
 
 ### Turning on step-up sign-in (ADR 0026)
 

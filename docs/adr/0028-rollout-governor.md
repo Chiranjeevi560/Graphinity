@@ -17,5 +17,5 @@ This replaces the earlier rule against a baseline, which nothing ran.
 
 ## Limits
 
-Render has one instance, so this rings features, not deploys. Only `step_up_auth` reads per person today. Switches read once at
+Render has one instance, so this rings features, not deploys. `step_up_auth` and, since 2026-12-02, `learned_search_ranking` (the search model's canary) read per person. Switches read once at
 startup or globally stay all-or-nothing; moving one to `enabledFor` is a one-line change when it has a per-person meaning.

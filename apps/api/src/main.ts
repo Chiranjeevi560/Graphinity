@@ -24,6 +24,7 @@ import {
   ROUTING,
   SPELLING,
   TEXT_EMBEDDING,
+  runEvaluationsOnWorker,
   trainRoutingJob,
   trainSearchRankerJob,
   trainSpellingJob,
@@ -47,8 +48,13 @@ import { announceRouting, routeDueQuestions, type Explorer, type Ranker } from '
 import { answeringRollup, basketRollup, retentionRollup } from './olap/rollups.ts';
 import { sweepMemory } from './intelligence/memory-job.ts';
 import { runModelEvaluations } from './platform/evaluations.ts';
+import { sweepStalePayments } from './payments/sweep.ts';
+import { sweepAffiliateTokens } from './affiliates/sweep.ts';
+import { createCompleter } from './search/completion.ts';
+import { createShadow } from './search/shadow.ts';
 import { purposeKey, systemClock } from './rate-limit.ts';
 import { buildServer } from './server.ts';
+import { holdPort, waitForDatabase } from './startup.ts';
 import {
   commerceRollup,
   drainJournal,
@@ -81,8 +87,20 @@ const db = createDatabase(config.databaseUrl, {
 });
 // Refuse to start as an all-powerful database login: row-level security
 // would be silently skipped.
+// The full shutdown, below, needs the server; until then there is nothing to finish. As a container's first
+// process, Node ignores these unless told.
+const exitNow = () => process.exit(0);
+process.once('SIGTERM', exitNow);
+process.once('SIGINT', exitNow);
 try {
-  await db.assertRestricted();
+  const { host, port, webOrigin } = config;
+  await waitForDatabase(() => db.assertRestricted(), {
+    sleep: ms => new Promise(done => setTimeout(done, ms)),
+    hold: () => holdPort(host, port, webOrigin),
+    onWait: (code, attempt) => {
+      console.warn(`database not reachable (${code}), attempt ${String(attempt + 1)}; trying again`);
+    },
+  });
 } catch (err) {
   console.error(`Refusing to start: ${err instanceof Error ? err.message : 'database check failed'}`);
   await db.close();
@@ -172,11 +190,19 @@ const adServer = createAdServer(db, {
   site: new URL(config.webOrigin).hostname,
   currency: 'INR',
 });
+const completer = createCompleter(db);
+const searchShadow = createShadow();
 const app = await buildServer({
   metrics,
   adServer,
   adsEnabled: () => flags.enabled('ads'),
   enterpriseEnabled: () => flags.enabled('enterprise_analytics'),
+  paymentsEnabled: () => flags.enabled('payments'),
+  completionEnabled: () => flags.enabled('query_completion'),
+  affiliatesEnabled: () => flags.enabled('affiliates'),
+  completer,
+  searchShadow,
+  razorpay: config.razorpay ? { keys: config.razorpay, fetcher: (url, init) => fetch(url, init) } : null,
   config,
   db,
   clock: systemClock,
@@ -189,7 +215,8 @@ const app = await buildServer({
   recommendationsEnabled: () => flags.enabled('recommendations'),
   stepUpEnabled: userId => flags.enabledFor('step_up_auth', userId),
   searchEnabled: () => flags.enabled('search'),
-  searchRankers: () => (flags.enabled('learned_search_ranking') ? searchRankers : NO_RANKERS),
+  // Its rollout ring is the canary: a share of signed-in people, everyone else on fusion.
+  searchRankers: viewer => (flags.enabledFor('learned_search_ranking', viewer) ? searchRankers : NO_RANKERS),
 });
 logger.current = app.log;
 
@@ -600,8 +627,8 @@ async function trainAll() {
 // replaced version beats. Counts and the interval only in logs.
 const judgeSearch = () => {
   if (!flags.enabled('learned_search_ranking')) return;
-  recordedRun(db, 'search-judge', 3600, () => runSearchJudge(db)).then(
-    async outcome => {
+  recordedRun(db, 'search-judge', 3600, () => runSearchJudge(db))
+    .then(async outcome => {
       if (outcome.action !== 'none') await loadSearchRankers();
       app.log.info(
         {
@@ -615,11 +642,11 @@ const judgeSearch = () => {
         },
         'search judge',
       );
-    },
-    (err: unknown) => {
+    })
+    // Not then's second argument: that misses a failure in the handler above, which would end the process.
+    .catch((err: unknown) => {
       app.log.warn({ kind: errorKind(err), model: SEARCH_RANKER }, 'search judge failed');
-    },
-  );
+    });
 };
 const searchJudgeTimer = setInterval(judgeSearch, 60 * 60_000);
 searchJudgeTimer.unref();
@@ -639,8 +666,22 @@ const runRollups = serial(async () => {
     ['answering-rollup', 3600, () => answeringRollup(db)],
     ['knowledge-graph', 3600, () => refreshKnowledgeGraph(db, Date.now())],
     ['feature-store', 3600, () => materializeFeatures(db, Date.now())],
+    ['payments-sweep', 3600, () => sweepStalePayments(db)],
+    ['affiliate-tokens', 86_400, () => sweepAffiliateTokens(db)],
+    ['search-shadow', 3600, () => searchShadow.flush(db)],
+    // Only while suggestions are on: no point training a model nothing serves.
+    [
+      'query-lm',
+      3600,
+      () => {
+        // Off: drop the model, so nothing stale is served the moment it's switched back on.
+        if (flags.enabled('query_completion')) return completer.refresh();
+        completer.clear();
+        return Promise.resolve(0);
+      },
+    ],
     ['experiments', 3600, () => evaluateExperiments(db)],
-    ['model-evaluations', 3600, () => runModelEvaluations(db, Date.now())],
+    ['model-evaluations', 3600, () => runModelEvaluations(db, Date.now(), runEvaluationsOnWorker)],
     ['memory-sweep', 3600, () => sweepMemory(db, Date.now())],
     ['partner-push', 3600, () => pushCohorts(db, (url, init) => fetch(url, init), config.ipHashKey, Date.now())],
     [
@@ -677,17 +718,17 @@ app.addHook('onClose', (_instance, done) => {
 // who allow personalized ads now. Only how many were built reaches the logs.
 const buildAdAudiences = () => {
   if (!flags.enabled('ads')) return;
-  recordedRun(db, 'ad-audiences', 3600, () => buildAudiences(db)).then(
-    async built => {
+  recordedRun(db, 'ad-audiences', 3600, () => buildAudiences(db))
+    .then(async built => {
       if (built) {
         await adServer.refresh();
         app.log.info({ built }, 'ad audiences built');
       }
-    },
-    (err: unknown) => {
+    })
+    // Not then's second argument: that misses a failure in the handler above, which would end the process.
+    .catch((err: unknown) => {
       app.log.warn({ kind: errorKind(err) }, 'ad audience build failed');
-    },
-  );
+    });
 };
 const audienceTimer = setInterval(buildAdAudiences, 60 * 60_000);
 audienceTimer.unref();
@@ -787,6 +828,7 @@ app.addHook('onClose', (_instance, done) => {
 // closing is logged and still ends the process, and a stuck close can't
 // keep it alive forever.
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.off(signal, exitNow);
   process.once(signal, () => {
     app.log.info({ signal }, 'shutting down');
     setTimeout(() => process.exit(1), 25_000).unref();

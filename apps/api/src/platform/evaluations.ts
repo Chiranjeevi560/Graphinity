@@ -166,7 +166,7 @@ export function evaluateTwoTower(opens: ReadonlyArray<{ user: string; item: stri
 }
 
 /**
- * Whether learning "answers" and "gets picked" together (MMoE, ml/mmoe.ts, ADR 0032) predicts them better than one shared
+ * Whether learning "answers" and "gets picked" together (MMoE, and PLE's task-own experts; ml/mmoe.ts, ADR 0032) predicts them better than one shared
  * bottom does, from the nine routing factors. Every other routed person is held out; AUC on them, per task, for both.
  * Picks are only known for people who answered, so that task learns and is scored on them alone. Measuring only.
  */
@@ -179,8 +179,13 @@ export function evaluateMultiTask(
   const fit = rows.filter((_, i) => i % 2 === 0);
   const held = rows.filter((_, i) => i % 2 === 1);
   const inputs = rows[0]?.x.length ?? 0;
-  const score = (shared: boolean, task: number) => {
-    const m = trainMmoe(fit, { inputs, tasks: 2, sharedGate: shared });
+  const score = (kind: 'mmoe' | 'shared' | 'ple', task: number) => {
+    const m = trainMmoe(fit, {
+      inputs,
+      tasks: 2,
+      sharedGate: kind === 'shared',
+      ...(kind === 'ple' ? { experts: 2, taskExperts: 2 } : {}),
+    });
     const scored = held.filter(r => r.y[task] != null);
     return auc(
       scored.map(r => predictMmoe(m, r.x, task)),
@@ -190,10 +195,12 @@ export function evaluateMultiTask(
   const out = {
     routed: routed.length,
     answered,
-    mmoeAnswered: score(false, 0),
-    mmoePicked: score(false, 1),
-    sharedAnswered: score(true, 0),
-    sharedPicked: score(true, 1),
+    mmoeAnswered: score('mmoe', 0),
+    mmoePicked: score('mmoe', 1),
+    sharedAnswered: score('shared', 0),
+    sharedPicked: score('shared', 1),
+    pleAnswered: score('ple', 0),
+    plePicked: score('ple', 1),
   };
   return Object.fromEntries(Object.entries(out).filter((e): e is [string, number] => e[1] !== null));
 }
@@ -383,22 +390,47 @@ async function load(q: Queryable, now: number) {
   };
 }
 
+export type EvaluationData = Awaited<ReturnType<typeof load>>;
+export type EvaluationResults = Array<[string, object | null]>;
+
 /** Runs at most once a day however often it's called. Returns how many evaluations it recorded. */
-export async function runModelEvaluations(db: Pick<Database, 'asSystem'>, now: number): Promise<number> {
+export async function runModelEvaluations(
+  db: Pick<Database, 'asSystem'>,
+  now: number,
+  /** Seconds of pure CPU, so the server passes a worker thread: on this one, /health would stop answering. */
+  compute: (data: EvaluationData) => EvaluationResults | Promise<EvaluationResults> = computeEvaluations,
+): Promise<number> {
   const data = await db.asSystem(async q => {
     const { rows } = await q.query<{ fresh: boolean }>(
-      `SELECT max(evaluated_at) > now() - interval '20 hours' AS fresh FROM app.model_evaluations`,
+      `SELECT max(evaluated_at) > now() - interval '20 hours' AS fresh FROM app.model_evaluations
+       -- Written hourly by its own job: counted here, it would make this one look done (it did).
+       WHERE name <> 'search-shadow'`,
     );
     return rows[0]?.fresh ? null : load(q, now);
   });
   if (!data) return 0;
+  const ready = (await compute(data)).filter((r): r is [string, object] => r[1] !== null);
+  if (!ready.length) return 0;
+  await db.asSystem(async q => {
+    for (const [name, metrics] of ready)
+      await q.query(
+        `INSERT INTO app.model_evaluations (name, metrics) VALUES ($1, $2)
+         ON CONFLICT (name) DO UPDATE SET metrics = excluded.metrics, evaluated_at = now()`,
+        [name, metrics],
+      );
+  });
+  return ready.length;
+}
+
+/** Pure: every evaluation, each null when there's too little to say anything. */
+export function computeEvaluations(data: EvaluationData): EvaluationResults {
   const byExperiment = new Map<string, UpliftRow[]>();
   for (const u of data.units) {
     const list = byExperiment.get(u.exp) ?? [];
     list.push({ x: [u.x], treated: u.arm === 'treatment', y: u.y });
     byExperiment.set(u.exp, list);
   }
-  const results: Array<[string, object | null]> = [
+  return [
     ['ad-cvr-delayed', evaluateDelayedCvr(data.delayed)],
     ['search-position-bias', evaluatePositionBias(data.opens)],
     ['routing-policy-value', evaluateRoutingPolicy(data.decisions)],
@@ -411,15 +443,4 @@ export async function runModelEvaluations(db: Pick<Database, 'asSystem'>, now: n
     ['ad-price-elasticity', evaluatePriceElasticity(data.prices)],
     ...[...byExperiment].map(([id, rows]): [string, object | null] => [`uplift:${id}`, evaluateUplift(rows)]),
   ];
-  const ready = results.filter((r): r is [string, object] => r[1] !== null);
-  if (!ready.length) return 0;
-  await db.asSystem(async q => {
-    for (const [name, metrics] of ready)
-      await q.query(
-        `INSERT INTO app.model_evaluations (name, metrics) VALUES ($1, $2)
-         ON CONFLICT (name) DO UPDATE SET metrics = excluded.metrics, evaluated_at = now()`,
-        [name, metrics],
-      );
-  });
-  return ready.length;
 }

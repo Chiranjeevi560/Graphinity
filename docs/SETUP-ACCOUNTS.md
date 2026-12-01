@@ -277,14 +277,10 @@ does it for you (a later phase), you run it from your computer when a release ne
 0001_baseline.sql` (your database adopts the record; nothing in it changes) and `schema version
 16`. After that it lists any new files it applied, or says `already up to date`.
 
-## Part K: Nightly backups (optional, free)
+## Part K: Nightly backups (not while the repository is public)
 
-1. On GitHub, open the repository, then **Settings**, **Secrets and variables**, **Actions**, **New repository secret**.
-2. Name `BACKUP_DATABASE_URL`, value: the string from `.local/migrate.env` after the `=`. Save.
-3. Name `BACKUP_PASSPHRASE`, value: a long passphrase you also keep in a password manager. Save.
-4. Open **Actions**, **Backup**, **Run workflow**, and check it finishes green. Copies are then kept for 30 days.
-
-**Also on Render:** add `?sslmode=require` to the end of `DATABASE_URL` before the next deploy, or the new server refuses to start and the old one keeps running.
+Skip this. Anyone signed in to GitHub can download a public repository's artifacts, so backups stay on your computer:
+`npm run db:backup` (docs/RUNBOOK.md, Backups). If you added `BACKUP_DATABASE_URL` or `BACKUP_PASSPHRASE` to GitHub, delete them.
 
 ## Part J: See the owner's page (after the database is updated)
 
@@ -292,8 +288,27 @@ does it for you (a later phase), you run it from your computer when a release ne
    `INSERT INTO app.platform_owners (profile_id) VALUES ('your-id');`
 2. Open `/owner` on the site. Nobody else can see it, moderators included.
 
-## Part K: A security contact (done)
+## Part M: A security contact (done)
 
 `security.txt` names `mailto:securitygraphinity@gmail.com`, the Grievance Officer's address on the Terms and Privacy
 pages (`apps/web/src/lib/legal.ts`). To publish a different one, add the variable `SECURITY_CONTACT` in Cloudflare
 Pages. Check that inbox: security reports and complaints arrive there.
+
+## Part L: Payments with Razorpay (only when you decide to take money)
+
+Graphinity's payments are built and off (ADR 0034). Razorpay keeps 2% of each payment plus 18% GST on that fee; there
+is no setup or yearly fee. Do this only when you've decided to take money.
+
+1. Go to **razorpay.com**, choose **Sign up**, and sign up with your own email. Complete **KYC** (PAN, bank account)
+   when it asks. Until then only test mode works, which is free.
+2. In the Dashboard, switch to **Test mode** (top bar). Open **Account & Settings → API Keys → Generate Key**. Copy the
+   **Key Id** (starts `rzp_test_`) and **Key Secret**. Don't paste them into chat.
+3. Open **Account & Settings → Webhooks → Add New Webhook**. URL: your API's address followed by
+   `/payments/razorpay/webhook`. Make up a long **Secret** (20+ characters) and keep it. Tick **payment_link.paid**,
+   **payment_link.partially_paid**, **payment_link.expired** and **payment_link.cancelled**. Save.
+4. On your computer, run `open -e .local/api.env` and add three lines, with your values:
+   `RAZORPAY_KEY_ID=…`, `RAZORPAY_KEY_SECRET=…`, `RAZORPAY_WEBHOOK_SECRET=…`. Save. (The live site refuses test
+   keys, because it would record test cards as real money. Only live keys go in **Render → your service → Environment**.)
+5. Ask Claude to try a test payment end to end. Live keys (`rzp_live_`) work only on the production server, and only
+   after the privacy page and terms are updated (ADR 0034, "Before turning it on").
+

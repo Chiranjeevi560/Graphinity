@@ -1,4 +1,5 @@
 // The daily measuring job through real Postgres, and each engine's floor and direction.
+import { runEvaluationsOnWorker } from '../src/ml/training.ts';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   evaluateCommercialIntent,
@@ -200,6 +201,8 @@ describe('what each one says', () => {
     expect(must(result.mmoeAnswered)).toBeGreaterThan(0.7);
     expect(must(result.mmoePicked)).toBeGreaterThan(0.65);
     expect(must(result.sharedAnswered)).toBeGreaterThan(0.7);
+    expect(must(result.pleAnswered)).toBeGreaterThan(0.7);
+    expect(must(result.plePicked)).toBeGreaterThan(0.65);
     // Too few answers to learn picks from: nothing.
     expect(
       evaluateMultiTask(routed.map((r, i) => ({ ...r, answered: i < MIN_ANSWERED - 1, picked: false }))),
@@ -279,6 +282,15 @@ describe('the job', () => {
     expect(saved.rows.map(r => r.name)).toEqual([`uplift:${exp}`]);
     // Within the day, nothing more.
     expect(await runModelEvaluations(h.t.database, Date.now())).toBe(0);
+    // The hourly shadow row is fresh too, but says nothing about whether this ran.
+    await h.t.owner.query(
+      "INSERT INTO app.model_evaluations (name, metrics) VALUES ('search-shadow', '{}') ON CONFLICT (name) DO UPDATE SET evaluated_at = now()",
+    );
+    await h.t.owner.query(
+      "UPDATE app.model_evaluations SET evaluated_at = now() - interval '21 hours' WHERE name <> 'search-shadow'",
+    );
+    // And on a worker thread, as the server runs it: the same answer.
+    expect(await runModelEvaluations(h.t.database, Date.now(), runEvaluationsOnWorker)).toBe(1);
   });
 });
 

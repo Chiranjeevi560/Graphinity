@@ -3,6 +3,7 @@
 // train and evaluate on a worker thread, and record the result in the
 // registry. A model that wins its gate is promoted at once; one that doesn't
 // is recorded with its scores and why, so every run is accountable.
+import type { EvaluationData, EvaluationResults } from '../platform/evaluations.ts';
 import { Worker } from 'node:worker_threads';
 import type { Database } from '../db.ts';
 import { loadCorpus } from './corpus.ts';
@@ -53,12 +54,24 @@ export type WorkerJob =
   | { job: 'text-embedding'; input: WorkerInput }
   | { job: 'spelling'; input: SpellingInput }
   | { job: 'routing'; input: RoutingInput }
-  | { job: 'search-ranker'; input: SearchRankerInput };
+  | { job: 'search-ranker'; input: SearchRankerInput }
+  | { job: 'evaluations'; input: EvaluationData };
+
+/** Far beyond any run measured: a stuck worker must not stop training until the next restart. */
+const WORKER_TIMEOUT_MS = 20 * 60_000;
 
 /** Runs a job on a worker thread; the main thread stays free for requests. */
 function onWorker<R>(job: WorkerJob): Promise<R> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./training-worker.ts', import.meta.url), { workerData: job });
+    const timer = setTimeout(() => {
+      reject(new Error('training worker timed out'));
+      void worker.terminate();
+    }, WORKER_TIMEOUT_MS);
+    timer.unref();
+    worker.once('exit', () => {
+      clearTimeout(timer);
+    });
     worker.once('message', (m: { ok: true; result: R } | { ok: false; error: string }) => {
       if (m.ok) resolve(m.result);
       else reject(new Error(m.error));
@@ -70,6 +83,8 @@ function onWorker<R>(job: WorkerJob): Promise<R> {
   });
 }
 
+export const runEvaluationsOnWorker = (input: EvaluationData) =>
+  onWorker<EvaluationResults>({ job: 'evaluations', input });
 export const runOnWorker = (input: WorkerInput) => onWorker<TrainingResult>({ job: 'text-embedding', input });
 export const runSpellingOnWorker = (input: SpellingInput) => onWorker<SpellingResult>({ job: 'spelling', input });
 export const runRoutingOnWorker = (input: RoutingInput) => onWorker<RoutingResult>({ job: 'routing', input });
