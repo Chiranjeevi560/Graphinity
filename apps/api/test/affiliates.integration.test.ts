@@ -195,7 +195,10 @@ describe('affiliate links', () => {
         links: Array<{ token: string; label: string }>;
         disclosure: string;
       }>();
-      expect(shown).toEqual({ links: [{ token, label: 'Rugged case at Case Shop' }], disclosure: DISCLOSURE });
+      expect(shown).toEqual({
+        links: [{ token, label: 'Rugged case at Case Shop', program: 'Case Shop' }],
+        disclosure: DISCLOSURE,
+      });
 
       // A visitor: the tag, no click token.
       const visitor = (await h.call('POST', `/affiliates/go/${token}`)).json<{ url: string }>();
@@ -386,7 +389,8 @@ describe('affiliate links', () => {
       (await h.t.owner.query<{ id: string }>('SELECT id::text FROM app.affiliate_links LIMIT 1')).rows[0],
     ).id;
     await h.t.owner.query(
-      `INSERT INTO app.affiliate_click_tokens (link_id, created_on) VALUES ($1, current_date - $2::int), ($1, current_date)`,
+      `INSERT INTO app.affiliate_click_tokens (link_id, created_on) VALUES
+         ($1, (now() AT TIME ZONE 'UTC')::date - $2::int), ($1, (now() AT TIME ZONE 'UTC')::date)`,
       [link, TOKEN_DAYS + 1],
     );
     const before = Number(
@@ -397,5 +401,118 @@ describe('affiliate links', () => {
       must((await h.t.owner.query<{ n: string }>('SELECT count(*) AS n FROM app.affiliate_click_tokens')).rows[0]).n,
     );
     expect(after).toBe(before - 1);
+  });
+
+  it('name the shop, stop for good whatever the switch says, and forget sales after 13 months', async () => {
+    const o = await owner();
+    const q = await question(o);
+    await setOn(true);
+    try {
+      const { program, token } = await programAndLink(o, q);
+      expect((await h.call('GET', `/questions/${q}/affiliate-links`)).json()).toMatchObject({
+        links: [{ program: 'Case Shop' }],
+      });
+      expect((await h.call('POST', `/affiliates/go/${token}`)).json()).toMatchObject({ program: 'Case Shop' });
+      const report = (orderRef: string) => {
+        const b = { program: program.id, orderRef, commissionPaise: 100 };
+        return h.call('POST', '/affiliates/postback', undefined, { ...b, signature: signPostback(IP_HASH_KEY, b) });
+      };
+      expect((await report('old-sale')).json()).toEqual({ counted: true });
+      await h.t.owner.query(
+        "UPDATE app.affiliate_conversions SET reported_at = now() - interval '14 months' WHERE order_ref = 'old-sale'",
+      );
+      expect((await report('new-sale')).json()).toEqual({ counted: true });
+      await sweepAffiliateTokens(h.t.database);
+      const left = await h.t.owner.query(
+        "SELECT order_ref FROM app.affiliate_conversions WHERE order_ref IN ('old-sale', 'new-sale')",
+      );
+      expect(left.rows).toEqual([{ order_ref: 'new-sale' }]);
+      const stranger = await member();
+      const stop = (t: string) => h.call('DELETE', `/owner/affiliates/programs/${program.id}`, t);
+      expect((await stop(stranger.token)).statusCode).toBe(403);
+      await setOn(false);
+      expect((await stop(o.token)).statusCode).toBe(200);
+      expect((await stop(o.token)).statusCode).toBe(404);
+      await setOn(true);
+      expect((await report('after-stop')).statusCode).toBe(404);
+      expect((await h.call('POST', `/affiliates/go/${token}`)).statusCode).toBe(404);
+    } finally {
+      await setOn(false);
+    }
+  });
+
+  it('make a click token only through the database’s own check, at most 1,000 a link a day', async () => {
+    const o = await owner();
+    const q = await question(o);
+    await setOn(true);
+    try {
+      const { token } = await programAndLink(o, q);
+      const link = must(
+        (await h.t.owner.query<{ id: string }>('SELECT id::text FROM app.affiliate_links WHERE token = $1', [token]))
+          .rows[0],
+      ).id;
+      const no = await member();
+      const yes = await member();
+      await h.t.owner.query(
+        "INSERT INTO app.user_consent_settings (user_id, category, enabled, policy_version) VALUES ($1, 'affiliate_optimization', true, 1)",
+        [yes.id],
+      );
+      const issue = (viewer: string | null) =>
+        h.t.database.asSystem(
+          async c =>
+            (await c.query<{ t: string | null }>('SELECT app.issue_affiliate_click($1, $2)::text AS t', [link, viewer]))
+              .rows[0]?.t ?? null,
+        );
+      expect(await issue(no.id)).toBeNull();
+      // Yes, then withdrawn.
+      await h.t.owner.query(
+        "INSERT INTO app.user_consent_settings (user_id, category, enabled, policy_version) VALUES ($1, 'affiliate_optimization', false, 1)",
+        [no.id],
+      );
+      expect(await issue(no.id)).toBeNull();
+      expect(await issue(null)).toBeNull();
+      expect(await issue(yes.id)).not.toBeNull();
+      await expect(
+        h.t.database.asSystem(c => c.query('INSERT INTO app.affiliate_click_tokens (link_id) VALUES ($1)', [link])),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        h.t.database.withUser(yes.id, c => c.query('SELECT app.issue_affiliate_click($1, $2)', [link, yes.id])),
+      ).rejects.toMatchObject({ code: '42501' });
+      await h.t.owner.query(
+        "INSERT INTO app.affiliate_click_tokens (link_id, created_on) SELECT $1::bigint, (now() AT TIME ZONE 'UTC')::date FROM generate_series(1, 1000)",
+        [link],
+      );
+      expect(await issue(yes.id)).toBeNull();
+    } finally {
+      await setOn(false);
+    }
+  });
+
+  it('put measuring to people only while links run, and never by “Accept all” under Global Privacy Control', async () => {
+    const p = await member();
+    const accept = (gpc: boolean) =>
+      h.app.inject({
+        method: 'PUT',
+        url: '/me/consents',
+        headers: { authorization: `Bearer ${p.token}`, ...(gpc ? { 'sec-gpc': '1' } : {}) },
+        payload: { choices: [{ category: 'affiliate_optimization', enabled: true }], source: 'onboarding' },
+      });
+    const chosen = async () =>
+      (
+        await h.t.owner.query<{ enabled: boolean }>(
+          "SELECT enabled FROM app.user_consent_settings WHERE user_id = $1 AND category = 'affiliate_optimization'",
+          [p.id],
+        )
+      ).rows[0]?.enabled ?? null;
+    expect((await accept(false)).statusCode).toBe(400);
+    await setOn(true);
+    try {
+      expect((await accept(true)).statusCode).toBe(200);
+      expect(await chosen()).toBe(false);
+      expect((await accept(false)).statusCode).toBe(200);
+      expect(await chosen()).toBe(true);
+    } finally {
+      await setOn(false);
+    }
   });
 });

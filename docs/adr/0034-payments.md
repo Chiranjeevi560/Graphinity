@@ -44,3 +44,10 @@ this is built and left off.
 2. The privacy page names Razorpay as the processor of payments; the terms say what credit buys and the refund rule.
 3. The owner's view on GST registration and invoices (an accountant's question).
 4. Then the keys on Render, the webhook in Razorpay, and `UPDATE app.feature_flags SET enabled = true WHERE name = 'payments';`.
+
+## Corrected 2026-12-02 (migration 0074)
+
+An independent review found that deleting an account left its payments tied to the business's name, that a suspended business or
+blocked account could be charged, and that test keys on production recorded test cards as paid, for good. Payments are now
+unlinked when a business's last owner leaves, asking needs an approved business and an unblocked account (at most five open
+links), and production refuses test keys. Old unpaid records are still kept; refunds and invoices still aren't built.

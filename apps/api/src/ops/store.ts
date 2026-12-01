@@ -47,6 +47,10 @@ export const JOB_LABELS: Readonly<Record<string, string>> = {
   experiments: 'Checking running experiments',
   'ad-signal-expiry': 'Forgetting old partner signals',
   'ad-pacing': 'Pacing advertising budgets',
+  'search-shadow': 'Comparing a waiting search ranking',
+  'query-lm': 'Learning search suggestions',
+  'payments-sweep': 'Closing payments that never started',
+  'affiliate-tokens': 'Forgetting old affiliate clicks',
 };
 
 export const RETENTION_DAYS = 35;

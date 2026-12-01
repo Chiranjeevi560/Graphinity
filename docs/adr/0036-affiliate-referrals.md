@@ -39,3 +39,9 @@ answers are people's experience (ADR 0003: no paid influence on knowledge).
 2. The privacy page and terms say Graphinity shows labelled affiliate links and what a click shares (the tag; with
    the reader's yes, a random click token).
 3. `UPDATE app.feature_flags SET enabled = true WHERE name = 'affiliates';` then add programs and links.
+
+## Corrected 2026-12-02 (migration 0074)
+
+The shop is named beside its link and in the redirect, sales are deleted after 13 months, the purpose is offered only while links
+run and never turned on by "Accept all" under Global Privacy Control, click tokens need the reader's yes in the database and are
+capped at 1,000 a link a day, and the owner can stop a program at any time, which also refuses its sale reports.

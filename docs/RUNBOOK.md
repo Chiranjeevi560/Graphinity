@@ -204,7 +204,7 @@ then add links to questions. Click tokens are deleted after 90 days by a daily j
 
 ### Search suggestions (ADR 0035): off
 
-`query_completion` turns on `GET /search/complete`, which finishes queries with Graphinity's own trigram model from
+`query_completion` turns on `POST /search/complete`, which finishes queries with Graphinity's own trigram model from
 public titles. The model is rebuilt hourly while the switch is on, so suggestions start within the hour.
 
 ### Payments (ADR 0034): off until the owner chooses to take money
@@ -313,14 +313,28 @@ It asks for a passphrase and writes an encrypted file to `~/graphinity-backups` 
 copies for long). Keep the passphrase in a password manager, not beside the files. It needs a `pg_dump` at least as new as the database
 (`brew install postgresql@17`, then `PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"`).
 
-**Nightly copies** (optional, free): `.github/workflows/backup.yml` runs once you add the secrets `BACKUP_DATABASE_URL` and `BACKUP_PASSPHRASE`.
-The encrypted copy is kept 30 days as a private artifact. SETUP-ACCOUNTS.md Part K has the clicks.
+**Nightly copies on GitHub don't run while the repository is public**, because anyone signed in to GitHub could download them. Make
+backups on your own computer with the command above, weekly and before every migration. Don't add the backup secrets to GitHub.
 
 **To check a backup is good** (do this once now, and after schema changes): `BACKUP_PASSPHRASE=… node scripts/db-restore.mjs <file> restore_check`, then look at it
 with `psql -h ~/.local/share/graphinity -p 54329 -U graphinity_owner restore_check`. It only ever restores to this computer.
 
-**To recover production:** stop the API on Render, restore with `pg_restore --clean --if-exists --no-owner -d "$MIGRATION_DATABASE_URL"` after decrypting
-with `openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000`, run `npm run db:migrate:remote`, then start the API. Sign-ins are in Supabase's `auth` schema, not in these backups.
+**To recover production:** stop the API on Render, decrypt with
+`BACKUP_PASSPHRASE=… node scripts/db-restore.mjs <file> --decrypt-to <new-file>` (checked before anything is written there), restore with
+`pg_restore --clean --if-exists --no-owner -d "$MIGRATION_DATABASE_URL" <new-file>`, delete the decrypted file, run `npm run db:migrate:remote`, then start the API. Sign-ins are in Supabase's `auth` schema, not in these backups.
+
+### The site says "Graphinity isn't responding"
+
+The **Uptime** workflow checks the live API twice a day from GitHub and fails, which emails you, when it doesn't answer.
+GitHub turns scheduled workflows off after 60 days without activity in a public repository: turn it back on under Actions.
+
+1. **Render** (dashboard → graphinity): if it says *Suspended*, free hours ran out. They reset on the 1st of the month.
+   Never add a card to lift it.
+2. **Supabase** (dashboard → your project): a free project is paused after about a week of low activity. Its address then
+   stops resolving and the API can't start. Click **Resume project** and wait until it's ready. Supabase says a paused project
+   can be restored for up to a year.
+3. **Render → Manual Deploy → Restart service**, since it gave up while the database was away. Check `/health` says `ok`.
+4. **Cloudflare Worker** (keep-awake): make sure its cron trigger is still on, or both will sleep again.
 
 ### Reaching the database
 
@@ -338,7 +352,9 @@ summary, and `dist-manifest.json` with a SHA-256 of every website file. To check
 
 `POST /owner/rollouts { flag, ring }` moves a switch through 1%, 5%, 25%, 100%. Every 5 minutes the governor checks all
 requests; if they go bad (errors clearly over 1%, or p95 over 500 ms) it turns off every switch still in a ring, writes the
-audit log and alerts moderators. Only switches read per person use the ring (today: `step_up_auth`); the rest are all-or-nothing.
+audit log and alerts moderators. Only switches read per person use the ring (today: `step_up_auth` and `learned_search_ranking`); the rest are all-or-nothing.
+A ring on `learned_search_ranking` is the search model's canary: that share of signed-in people gets it, everyone else gets
+fusion. Signed-out visitors get it only once it has no ring.
 
 ### Turning on step-up sign-in (ADR 0026)
 

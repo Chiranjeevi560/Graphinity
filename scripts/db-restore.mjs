@@ -3,14 +3,38 @@
 // this computer: putting a backup over production is a decision for a person at a terminal, by the runbook's steps.
 //
 //   BACKUP_PASSPHRASE=… node scripts/db-restore.mjs <file.dump.enc> <new-database-name>
+//   BACKUP_PASSPHRASE=… node scripts/db-restore.mjs <file.dump.enc> --decrypt-to <new-file>
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { decryptToFile, isAuthenticated } from '../apps/api/src/backup-crypto.ts';
 import { join } from 'node:path';
 
-const [file, name] = process.argv.slice(2);
+const [file, name, target] = process.argv.slice(2);
+// For recovering production by hand (docs/RUNBOOK.md): the dump, decrypted and verified, readable by this user only.
+if (file && name === '--decrypt-to' && target) {
+  if (existsSync(target)) {
+    console.error('That file already exists; choose a new name.');
+    process.exit(1);
+  }
+  if (!isAuthenticated(file)) {
+    console.error('That backup is in the old, unauthenticated format.');
+    process.exit(1);
+  }
+  const part = `${target}.part`;
+  try {
+    await decryptToFile(file, part, process.env.BACKUP_PASSPHRASE ?? '');
+    chmodSync(part, 0o600);
+    renameSync(part, target);
+  } catch {
+    rmSync(part, { force: true });
+    console.error('Not decrypted: a wrong passphrase, or a damaged or changed file.');
+    process.exit(1);
+  }
+  console.log('Decrypted. Delete the file when you are done: it holds everything in the database.');
+  process.exit(0);
+}
 if (!file || !name || !/^[a-z][a-z0-9_]{0,40}$/.test(name) || name === 'graphinity') {
   console.error('Usage: node scripts/db-restore.mjs <file.dump.enc> <new-database-name>');
   process.exit(1);

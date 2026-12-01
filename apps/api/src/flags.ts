@@ -69,8 +69,11 @@ export const REFRESH_MS = 30_000;
 
 export interface Flags {
   enabled(name: FlagName): boolean;
-  /** Whether it's on for this person: on, and inside its rollout ring if it has one (ADR 0028). */
-  enabledFor(name: FlagName, unit: string): boolean;
+  /**
+   * Whether it's on for this person: on, and inside its rollout ring if it has one (ADR 0028).
+   * A signed-out visitor (null) can't be kept in one ring, so a ringed switch is off for them.
+   */
+  enabledFor(name: FlagName, unit: string | null): boolean;
   /** Re-reads now. Resolves even when the database can't be reached. */
   refresh(): Promise<void>;
   stop(): void;
@@ -104,7 +107,7 @@ export function createFlags(
     enabledFor: (name, unit) => {
       if (!(values.get(name) ?? FLAG_DEFAULTS[name])) return false;
       const ring = rings.get(name) ?? null;
-      return ring === null || inRing(name, unit, ring);
+      return ring === null || (unit !== null && inRing(name, unit, ring));
     },
     refresh,
     stop: () => {

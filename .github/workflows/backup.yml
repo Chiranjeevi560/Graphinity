@@ -1,4 +1,5 @@
-# A nightly encrypted copy of the database (docs/RUNBOOK.md, "Backups"). Does nothing until the owner adds the secrets.
+# A nightly encrypted copy of the database (docs/RUNBOOK.md, "Backups"). Only while the
+# repository is private: anyone signed in to GitHub can download a public repository's artifacts.
 name: Backup
 on:
   schedule:
@@ -8,6 +9,7 @@ permissions:
   contents: read
 jobs:
   backup:
+    if: ${{ github.event.repository.private == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -27,7 +29,7 @@ jobs:
           PG_DUMP: docker run --rm -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGSSLMODE pgvector/pgvector@sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21 pg_dump
         run: |
           if [ -z "$BACKUP_DATABASE_URL" ]; then
-            echo "No backup secrets set: nothing to do."
+            echo "::warning::No backup was made: the backup secrets are not set (docs/RUNBOOK.md, Backups)."
             exit 0
           fi
           node scripts/db-backup.mjs

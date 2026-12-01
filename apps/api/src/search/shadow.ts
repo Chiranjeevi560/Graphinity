@@ -1,6 +1,6 @@
 // Shadow scoring (the registry's SHADOW rung, ADR 0015 part 6): while a challenger ranker waits, every search that
-// isn't already interleaved is ordered by it too, silently, and only the agreement and the time are kept: how much
-// of its top ten matches what was shown, and how long it took. Nobody's results change, nothing about who searched or
+// isn't already interleaved, by someone who chose to help improve search, is ordered by it too, silently, and only the
+// agreement and the time are kept: how much of its top ten matches the serving order's, and how long it took. Nobody's results change, nothing about who searched or
 // what is kept, and the numbers reach the owner page hourly as `search-shadow`.
 import type { Database } from '../db.ts';
 
@@ -13,7 +13,8 @@ export interface ShadowRecorder {
   flush(db: Pick<Database, 'asSystem'>): Promise<number>;
 }
 
-/** Share of the top `SHADOW_TOP` the two orders have in common (1 when both are empty). */
+/** Share of the top `SHADOW_TOP` the two orders share. Only worth recording past `SHADOW_TOP` results: up to then
+ * any two orders share everything. */
 export function overlapAtTop(shown: readonly string[], challenger: readonly string[]): number {
   const a = new Set(shown.slice(0, SHADOW_TOP));
   const b = challenger.slice(0, SHADOW_TOP);

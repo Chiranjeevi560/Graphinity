@@ -11,7 +11,7 @@ import { serverTiming, type Found, type SearchEngine } from '../search/engine.ts
 import { recordOwnSearch } from '../search/history.ts';
 import { improvementSince, recordOpen, recordSearch } from '../search/log.ts';
 import { applySwap, chooseSwap } from '../search/interventions.ts';
-import { overlapAtTop, type ShadowRecorder } from '../search/shadow.ts';
+import { overlapAtTop, SHADOW_TOP, type ShadowRecorder } from '../search/shadow.ts';
 import { INTERLEAVE_SHARE, NO_RANKERS, ordered, teamDraft, type Rankers } from '../search/rankers.ts';
 import { enrol } from '../experiments/enrol.ts';
 import { diversify, preRank, PRE_RANK_KEEP } from '../search/cascade.ts';
@@ -91,7 +91,7 @@ export function registerSearchRoutes(
     /** Chance for position-bias swaps and interleaving coins; tests pass their own. */
     random?: () => number;
     /** The learned rankings, when the owner has `learned_search_ranking` on (ADR 0015 part 6). */
-    rankers?: () => Rankers;
+    rankers?: (viewer: string | null) => Rankers;
   },
 ) {
   // Each search embeds text and runs three queries, so it gets its own allowance:
@@ -177,7 +177,7 @@ export function registerSearchRoutes(
         for (const r of rows) next.set(r.to_key, r.share);
       }
       const pre = preRank(eligible, next);
-      const ranked = ordered(rankers().production, pre, clock.now());
+      const ranked = ordered(rankers(userId).production, pre, clock.now());
       const shown = diversify(
         ranked,
         await engine.vectors(
@@ -256,7 +256,7 @@ export function registerSearchRoutes(
         return reasons ? [{ f, reasons }] : [];
       });
       const reasonOf = new Map(eligible.map(e => [e.f.id, e.reasons]));
-      const served = rankers();
+      const served = rankers(userId);
       const recorded = Boolean(userId && since);
       const at = clock.now();
       const byProduction = ordered(
@@ -284,7 +284,7 @@ export function registerSearchRoutes(
         }));
       } else {
         // Shadow: the challenger orders the same results, timed, and only its agreement with what is shown is kept.
-        if (shadow && served.challenger) {
+        if (shadow && recorded && served.challenger && eligible.length > SHADOW_TOP) {
           const started = performance.now();
           const byChallenger = ordered(
             served.challenger,

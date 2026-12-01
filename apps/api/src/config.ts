@@ -135,6 +135,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       problems.push('RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET must be set together, or none');
     else if (!/^rzp_(test|live)_[A-Za-z0-9]{8,40}$/.test(keyId))
       problems.push('RAZORPAY_KEY_ID must be a Razorpay key id (rzp_test_… or rzp_live_…)');
+    else if (keyId.startsWith('rzp_test_') && environment === 'production')
+      problems.push('RAZORPAY_KEY_ID: a test key on production would record test cards as paid; use a rzp_live_ key');
     else if (keyId.startsWith('rzp_live_') && environment !== 'production')
       problems.push('RAZORPAY_KEY_ID: live keys only on the production server; use a rzp_test_ key here');
     else if (keySecret.length < 16 || webhookSecret.length < 16)

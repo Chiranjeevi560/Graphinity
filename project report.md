@@ -633,3 +633,20 @@ words instead of per phrase) are fixed in the same commit.
 - **Image uploads:** legal duties (abuse-material screening) and storage first (ADR 0037).
 - **Merchant accounts and catalogue:** a product of its own; needs the owner's scope.
 - **A generative LLM:** not built, by the owner's decision.
+
+## Sixth pass: the outage, a canary, and an independent re-audit (2026-12-02, Claude)
+
+**The live site is down and code can't restart it.** On 2026-12-02 `graphinity-dbm3.onrender.com` accepted connections and never answered, and
+`cfwzkjpqpmttqbbnnzch.supabase.co` didn't exist in DNS (two resolvers). The likely chain, inferred, not confirmed in any dashboard: Render
+suspended the free API on 2026-10-31, nothing used the database, Supabase paused it, and the API exits when it can't reach its
+database. Steps: `docs/RUNBOOK.md`, "The site says Graphinity isn't responding".
+
+Read the owner's whole `converted.md` (its unique lines; the rest repeats the four specifications). Earlier passes had built
+nearly all of it. Added here: an outside uptime check, a server that waits for its database, and a canary for the learned search
+ranking by rollout ring (off with its switch). Three independent reviewers then found 4 high and about 20 smaller problems, none
+critical, fixed as `docs/SECURITY_AUDIT_REPORT.md` lists, each with a test that failed when the rule was broken.
+
+**Still not built, all the owner's decisions:** experiments on recommendations (a new consent), trust flow weighting points or reports,
+image uploads, merchant accounts, a generative LLM, passkeys. **Not verified:** production, Render, real partners or traffic, a lawyer.
+"Unhackable" can't be promised by anyone; what's known to be open is listed in the audit report.
+

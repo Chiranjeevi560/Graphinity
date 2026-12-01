@@ -390,22 +390,47 @@ async function load(q: Queryable, now: number) {
   };
 }
 
+export type EvaluationData = Awaited<ReturnType<typeof load>>;
+export type EvaluationResults = Array<[string, object | null]>;
+
 /** Runs at most once a day however often it's called. Returns how many evaluations it recorded. */
-export async function runModelEvaluations(db: Pick<Database, 'asSystem'>, now: number): Promise<number> {
+export async function runModelEvaluations(
+  db: Pick<Database, 'asSystem'>,
+  now: number,
+  /** Seconds of pure CPU, so the server passes a worker thread: on this one, /health would stop answering. */
+  compute: (data: EvaluationData) => EvaluationResults | Promise<EvaluationResults> = computeEvaluations,
+): Promise<number> {
   const data = await db.asSystem(async q => {
     const { rows } = await q.query<{ fresh: boolean }>(
-      `SELECT max(evaluated_at) > now() - interval '20 hours' AS fresh FROM app.model_evaluations`,
+      `SELECT max(evaluated_at) > now() - interval '20 hours' AS fresh FROM app.model_evaluations
+       -- Written hourly by its own job: counted here, it would make this one look done (it did).
+       WHERE name <> 'search-shadow'`,
     );
     return rows[0]?.fresh ? null : load(q, now);
   });
   if (!data) return 0;
+  const ready = (await compute(data)).filter((r): r is [string, object] => r[1] !== null);
+  if (!ready.length) return 0;
+  await db.asSystem(async q => {
+    for (const [name, metrics] of ready)
+      await q.query(
+        `INSERT INTO app.model_evaluations (name, metrics) VALUES ($1, $2)
+         ON CONFLICT (name) DO UPDATE SET metrics = excluded.metrics, evaluated_at = now()`,
+        [name, metrics],
+      );
+  });
+  return ready.length;
+}
+
+/** Pure: every evaluation, each null when there's too little to say anything. */
+export function computeEvaluations(data: EvaluationData): EvaluationResults {
   const byExperiment = new Map<string, UpliftRow[]>();
   for (const u of data.units) {
     const list = byExperiment.get(u.exp) ?? [];
     list.push({ x: [u.x], treated: u.arm === 'treatment', y: u.y });
     byExperiment.set(u.exp, list);
   }
-  const results: Array<[string, object | null]> = [
+  return [
     ['ad-cvr-delayed', evaluateDelayedCvr(data.delayed)],
     ['search-position-bias', evaluatePositionBias(data.opens)],
     ['routing-policy-value', evaluateRoutingPolicy(data.decisions)],
@@ -418,15 +443,4 @@ export async function runModelEvaluations(db: Pick<Database, 'asSystem'>, now: n
     ['ad-price-elasticity', evaluatePriceElasticity(data.prices)],
     ...[...byExperiment].map(([id, rows]): [string, object | null] => [`uplift:${id}`, evaluateUplift(rows)]),
   ];
-  const ready = results.filter((r): r is [string, object] => r[1] !== null);
-  if (!ready.length) return 0;
-  await db.asSystem(async q => {
-    for (const [name, metrics] of ready)
-      await q.query(
-        `INSERT INTO app.model_evaluations (name, metrics) VALUES ($1, $2)
-         ON CONFLICT (name) DO UPDATE SET metrics = excluded.metrics, evaluated_at = now()`,
-        [name, metrics],
-      );
-  });
-  return ready.length;
 }

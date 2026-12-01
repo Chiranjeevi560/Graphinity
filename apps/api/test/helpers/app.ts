@@ -31,7 +31,7 @@ export async function startApp(
     searchEnabled?: () => boolean;
     /** Position-bias swaps: by default never, so results are predictable; a test asks for them. */
     searchRandom?: () => number;
-    searchRankers?: () => Rankers;
+    searchRankers?: (viewer: string | null) => Rankers;
     limits?: Partial<typeof defaultLimits>;
     graphAnalyzer?: GraphAnalyzer;
     metrics?: MetricsRecorder;

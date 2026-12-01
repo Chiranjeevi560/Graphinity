@@ -34,7 +34,7 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: PaymentsDeps) 
   ) {
     const razorpay = deps.razorpay;
     if (!deps.enabled() || !razorpay) return off(reply);
-    let made: { id: string; publicId: string } | 'missing' | 'forbidden';
+    let made: { id: string; publicId: string } | 'missing' | 'forbidden' | 'too_many';
     try {
       made = await db.withUser(userId, async q => {
         const row = await insert(q);
@@ -49,10 +49,19 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: PaymentsDeps) 
       });
     } catch (err) {
       if (pgCode(err) === '42501') made = 'forbidden';
+      else if (pgCode(err) === '23514') made = 'too_many';
       else throw err;
     }
     if (made === 'missing') return fail(reply, 404, 'not_found', 'There’s nothing by that id you can pay for.');
-    if (made === 'forbidden') return fail(reply, 403, 'forbidden', 'Only its owner can pay for this.');
+    if (made === 'forbidden')
+      return fail(reply, 403, 'forbidden', 'Only the owner of an approved business can pay for this.');
+    if (made === 'too_many')
+      return fail(
+        reply,
+        409,
+        'too_many_open',
+        'Five payments are already open. Pay one of those, or wait for it to expire.',
+      );
     const payment = made;
     let link;
     try {
@@ -152,9 +161,18 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: PaymentsDeps) 
         signedIn(req).id,
         async q =>
           (
-            await q.query<{ id: string; status: string; amountPaise: number; paidPaise: number; at: string }>(
+            await q.query<{
+              id: string;
+              status: string;
+              amountPaise: number;
+              paidPaise: number;
+              at: string;
+              url: string | null;
+            }>(
               `SELECT p.public_id::text AS id, p.status, p.amount_paise AS "amountPaise", p.amount_paid_paise AS "paidPaise",
-                    p.created_at AS at
+                    p.created_at AS at,
+                    -- So a lost reply doesn't mean asking again, and a second payable link.
+                    CASE WHEN p.status IN ('created', 'partially_paid') THEN p.link_url END AS url
              FROM app.payments p JOIN app.ad_advertisers a ON a.id = p.advertiser_id
              WHERE a.public_id = $1 AND app.is_ad_member(a.id) ORDER BY p.id DESC LIMIT 100`,
               [id],

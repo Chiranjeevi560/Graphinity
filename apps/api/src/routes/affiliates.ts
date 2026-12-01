@@ -5,7 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Database, Queryable } from '../db.ts';
 import { auditWithin } from '../platform/jobs.ts';
-import { purposeKey } from '../rate-limit.ts';
+import { purposeKey, TokenBuckets, visitorAddress, visitorKey, type BucketOptions, type Clock } from '../rate-limit.ts';
 import { fail, pgCode, signedIn } from './common.ts';
 
 export const DISCLOSURE =
@@ -32,9 +32,11 @@ const uuid = { type: 'string', format: 'uuid' };
 
 export function registerAffiliateRoutes(
   app: FastifyInstance,
-  deps: { db: Database; enabled: () => boolean; keySecret: Buffer },
+  deps: { db: Database; enabled: () => boolean; keySecret: Buffer; clock: Clock; limit: BucketOptions },
 ) {
   const { db } = deps;
+  // Following a link writes rows, so it has its own allowance, as ad clicks do.
+  const buckets = new TokenBuckets(deps.limit, deps.clock);
   const off = (reply: FastifyReply) => fail(reply, 404, 'affiliates_off', 'Affiliate links aren’t available yet.');
 
   // Sent only after the transaction commits, so a caller acting on the reply finds what it was told exists.
@@ -81,6 +83,30 @@ export function registerAffiliateRoutes(
       if (made === 'not_owner') return notOwner(reply);
       // The key goes to the network once, with the agreement; Graphinity can derive it again but never shows it twice.
       return reply.code(201).send({ program: { id: made, postbackKey: postbackKey(deps.keySecret, made ?? '') } });
+    },
+  );
+
+  // Stopping a program hides its links and refuses its reports at once. Works whatever the switch says.
+  app.delete(
+    '/owner/affiliates/programs/:id',
+    {
+      config: { auth: 'required', write: true, freshAuth: true },
+      schema: {
+        params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: uuid } },
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const stopped = await asOwner(signedIn(req).id, async q => {
+        const n = (
+          await q.query('UPDATE app.affiliate_programs SET active = false WHERE public_id = $1 AND active', [id])
+        ).rowCount;
+        if (n) await auditWithin(q, { action: 'affiliate.program_stopped', actor: 'owner', subject: id, detail: {} });
+        return n ?? 0;
+      });
+      if (stopped === 'not_owner') return notOwner(reply);
+      if (!stopped) return fail(reply, 404, 'not_found', 'There’s no such running program.');
+      return { stopped: { id } };
     },
   );
 
@@ -173,8 +199,8 @@ export function registerAffiliateRoutes(
       const links = await db.asSystem(
         async q =>
           (
-            await q.query<{ token: string; label: string }>(
-              `SELECT l.token::text AS token, l.label FROM app.affiliate_links l
+            await q.query<{ token: string; label: string; program: string }>(
+              `SELECT l.token::text AS token, l.label, p.name AS program FROM app.affiliate_links l
                JOIN app.affiliate_programs p ON p.id = l.program_id
                WHERE l.question_id = $1 AND p.active AND NOT app.is_question_hidden(l.question_id) ORDER BY l.id LIMIT 5`,
               [id],
@@ -199,19 +225,13 @@ export function registerAffiliateRoutes(
       if (!deps.enabled()) return off(reply);
       const { token } = req.params as { token: string };
       const viewer = req.user?.id ?? null;
-      const measured =
-        viewer !== null &&
-        req.headers['sec-gpc'] !== '1' &&
-        (await db.withUser(
-          viewer,
-          async q =>
-            (
-              await q.query(
-                "SELECT 1 FROM app.user_consent_settings WHERE user_id = $1 AND category = 'affiliate_optimization' AND enabled",
-                [viewer],
-              )
-            ).rowCount === 1,
-        ));
+      const take = buckets.take(viewer ? `u:${viewer}` : visitorKey(visitorAddress(req.ip), deps.keySecret));
+      if (!take.ok) {
+        reply.header('retry-after', String(take.retryAfterSeconds));
+        return fail(reply, 429, 'rate_limited', 'Too many requests. Wait a minute, then try again.');
+      }
+      // The yes itself is checked in the database, where the token is made (migration 0074).
+      const measured = viewer !== null && req.headers['sec-gpc'] !== '1';
       const found = await db.asSystem(async q => {
         const link = (
           await q.query<{
@@ -220,9 +240,10 @@ export function registerAffiliateRoutes(
             host: string;
             param: string;
             value: string;
+            program: string;
             click: string | null;
           }>(
-            `SELECT l.id::text, l.destination, p.host, p.tag_param AS param, p.tag_value AS value, p.click_param AS click
+            `SELECT l.id::text, l.destination, p.host, p.tag_param AS param, p.tag_value AS value, p.name AS program, p.click_param AS click
              FROM app.affiliate_links l JOIN app.affiliate_programs p ON p.id = l.program_id
              WHERE l.token = $1 AND p.active AND NOT app.is_question_hidden(l.question_id)`,
             [token],
@@ -249,10 +270,10 @@ export function registerAffiliateRoutes(
         const clickToken =
           measured && link.click
             ? (
-                await q.query<{ token: string }>(
-                  'INSERT INTO app.affiliate_click_tokens (link_id) VALUES ($1) RETURNING token::text',
-                  [link.id],
-                )
+                await q.query<{ token: string | null }>('SELECT app.issue_affiliate_click($1, $2)::text AS token', [
+                  link.id,
+                  viewer,
+                ])
               ).rows[0]?.token
             : undefined;
         return { link, clickToken };
@@ -261,7 +282,7 @@ export function registerAffiliateRoutes(
       const url = new URL(found.link.destination);
       url.searchParams.set(found.link.param, found.link.value);
       if (found.clickToken && found.link.click) url.searchParams.set(found.link.click, found.clickToken);
-      return { url: url.toString(), disclosure: DISCLOSURE };
+      return { url: url.toString(), program: found.link.program, disclosure: DISCLOSURE };
     },
   );
 
@@ -298,7 +319,9 @@ export function registerAffiliateRoutes(
         return fail(reply, 401, 'bad_signature', 'That report isn’t signed with this program’s key.');
       const counted = await db.asSystem(async q => {
         const program = (
-          await q.query<{ id: string }>('SELECT id::text FROM app.affiliate_programs WHERE public_id = $1', [b.program])
+          await q.query<{ id: string }>('SELECT id::text FROM app.affiliate_programs WHERE public_id = $1 AND active', [
+            b.program,
+          ])
         ).rows[0];
         if (!program) return 'unknown' as const;
         const link = b.clickToken

@@ -121,7 +121,7 @@ export interface Deps {
   /** Randomness for search's position-bias swaps (ADR 0015 part 6). Defaults to Math.random. */
   searchRandom?: () => number;
   /** The learned search rankings in service (ADR 0015 part 6). Defaults to none: fusion orders results. */
-  searchRankers?: () => Rankers;
+  searchRankers?: (viewer: string | null) => Rankers;
   /** Silent scoring of a waiting search challenger (search/shadow.ts). */
   searchShadow?: ShadowRecorder | null;
   limits?: Limits;
@@ -410,7 +410,13 @@ export async function buildServer(deps: Deps) {
   registerAdReportRoutes(app, { db, enabled: deps.adsEnabled ?? (() => false), clock });
   registerPlatformRoutes(app, { db, clock, limit: limits.ads, keySecret: config.ipHashKey });
   registerEnterpriseRoutes(app, { db, enabled: deps.enterpriseEnabled ?? (() => false), clock, limit: limits.ads });
-  registerAffiliateRoutes(app, { db, enabled: deps.affiliatesEnabled ?? (() => false), keySecret: config.ipHashKey });
+  registerAffiliateRoutes(app, {
+    db,
+    enabled: deps.affiliatesEnabled ?? (() => false),
+    keySecret: config.ipHashKey,
+    clock,
+    limit: limits.ads,
+  });
   registerCompletionRoutes(app, {
     enabled: deps.completionEnabled ?? (() => false),
     completer: deps.completer ?? null,

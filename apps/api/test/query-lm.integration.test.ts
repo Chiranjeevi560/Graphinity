@@ -1,7 +1,7 @@
 // Graphinity's own query language model (ADR 0035): how well it predicts titles it never saw, that it suggests only
 // phrasing three questions share, and the route: off by default, public titles only, hidden questions never.
 import { beforeAll, describe, expect, it } from 'vitest';
-import { complete, MIN_QUESTIONS, perplexity, phraseCount, tokens, trainQueryLm } from '../src/ml/query-lm.ts';
+import { complete, MIN_ASKERS, perplexity, phraseAskers, tokens, trainQueryLm } from '../src/ml/query-lm.ts';
 import { createCompleter } from '../src/search/completion.ts';
 import { startApp, type TestApp } from './helpers/app.ts';
 import { must } from './helpers/must.ts';
@@ -52,9 +52,9 @@ describe('the model', () => {
     const got = complete(lm, 'alpha be');
     expect(got[0]).toBe('alpha beta gamma');
     expect(got.join(' ')).not.toContain('delta');
-    expect(phraseCount(lm, ['alpha', 'beta', 'gamma', 'delta'])).toBe(0);
-    expect(phraseCount(lm, ['beta', 'gamma', 'delta'])).toBe(3);
-    expect(phraseCount(lm, [])).toBe(0);
+    expect(phraseAskers(lm, ['alpha', 'beta', 'gamma', 'delta'])).toBe(0);
+    expect(phraseAskers(lm, ['beta', 'gamma', 'delta'])).toBe(3);
+    expect(phraseAskers(lm, [])).toBe(0);
   });
 
   it('forgets its model when switched off, so nothing stale is served later', async () => {
@@ -83,7 +83,7 @@ describe('the model', () => {
     const lm = trainQueryLm([...titles, ...rare]);
     expect(complete(lm, 'is my nei')).toEqual([]);
     const thrice = trainQueryLm([...titles, ...rare, 'Is my neighbour Ravi Kumar moving away?']);
-    expect(MIN_QUESTIONS).toBe(3);
+    expect(MIN_ASKERS).toBe(3);
     expect(complete(thrice, 'is my nei')[0]).toMatch(/^is my neighbour ravi kumar/);
   });
 });
@@ -109,27 +109,42 @@ beforeAll(async () => {
 
 describe('GET /search/complete', () => {
   it('is off by default', async () => {
-    const res = await h.call('GET', '/search/complete?q=customs');
+    const res = await h.call('POST', '/search/complete', undefined, { q: 'customs' });
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ error: 'completion_off' });
   });
 
   it('suggests from visible questions only, and refuses odd input', async () => {
-    const asker = (await h.person()).id;
-    await h.t.owner.query('BEGIN');
-    await h.t.owner.query(
-      "INSERT INTO app.profiles (id, handle, country, adult_confirmed_at) VALUES ($1, 'lm.asker', 'IN', now())",
-      [asker],
-    );
-    await h.t.owner.query("INSERT INTO app.profile_fields (profile_id, field) VALUES ($1, 'travel')", [asker]);
-    await h.t.owner.query('COMMIT');
-    // An established account: new ones may post only three questions on their first day.
-    await h.t.owner.query("UPDATE app.profiles SET created_at = now() - interval '60 days' WHERE id = $1", [asker]);
-    for (const p of ['Goa', 'Pune', 'Delhi'])
-      await h.t.owner.query("INSERT INTO app.questions (asker_id, field, title) VALUES ($1, 'travel', $2)", [
-        asker,
-        `Which ferry goes to the islands from ${p}?`,
-      ]);
+    const askers: string[] = [];
+    for (const n of [1, 2, 3, 4]) {
+      const id = (await h.person()).id;
+      askers.push(id);
+      await h.t.owner.query('BEGIN');
+      await h.t.owner.query(
+        "INSERT INTO app.profiles (id, handle, country, adult_confirmed_at) VALUES ($1, $2, 'IN', now())",
+        [id, `lm.asker${String(n)}`],
+      );
+      await h.t.owner.query("INSERT INTO app.profile_fields (profile_id, field) VALUES ($1, 'travel')", [id]);
+      await h.t.owner.query('COMMIT');
+      // An established account: new ones may post only three questions on their first day.
+      await h.t.owner.query("UPDATE app.profiles SET created_at = now() - interval '60 days' WHERE id = $1", [id]);
+      // The fourth says no to training.
+      await h.t.owner.query(
+        `INSERT INTO app.user_consent_settings (user_id, category, enabled, policy_version)
+         SELECT $1, 'model_training', $2, policy_version FROM app.consent_categories WHERE name = 'model_training'`,
+        [id, n !== 4],
+      );
+    }
+    const asker = must(askers[0]);
+    const ask = (who: string, title: string) =>
+      h.t.owner.query("INSERT INTO app.questions (asker_id, field, title) VALUES ($1, 'travel', $2)", [who, title]);
+    // One account, three titles with the same accusation: never anyone's suggestion.
+    for (const p of ['court', 'bank', 'shop']) await ask(asker, `Who says Ravi Example cheated at the ${p}?`);
+    // Two who allow training and one who doesn't: two, so under the floor.
+    for (const who of [askers[0], askers[1], askers[3]])
+      await ask(must(who), 'Where can penguins be seen near Cape Town?');
+    for (const [i, p] of ['Goa', 'Pune', 'Delhi'].entries())
+      await ask(must(askers[i]), `Which ferry goes to the islands from ${p}?`);
     // Three more, all hidden by moderators: their words must never come back.
     for (const p of ['Goa', 'Pune', 'Delhi']) {
       const id = must(
@@ -144,15 +159,21 @@ describe('GET /search/complete', () => {
     }
     on = true;
     try {
-      expect(await must(completer.current).refresh()).toBe(3);
-      const ok = await h.call('GET', '/search/complete?q=which%20f');
+      expect(await must(completer.current).refresh()).toBe(8);
+      const ok = await h.call('POST', '/search/complete', undefined, { q: 'which f' });
       expect(ok.statusCode).toBe(200);
       const { suggestions } = ok.json<{ suggestions: string[] }>();
       expect(suggestions[0]).toBe('which ferry goes to the');
       expect(suggestions.join(' ')).not.toMatch(/forger|passport/);
-      expect(ok.headers['cache-control']).toBe('public, max-age=300');
-      expect((await h.call('GET', '/search/complete')).statusCode).toBe(400);
-      expect((await h.call('GET', `/search/complete?q=${'a'.repeat(151)}`)).statusCode).toBe(400);
+      const none = async (q: string) =>
+        (await h.call('POST', '/search/complete', undefined, { q })).json<{ suggestions: string[] }>().suggestions;
+      expect(await none('who says ra')).toEqual([]);
+      expect(await none('where can pen')).toEqual([]);
+      expect(ok.headers['cache-control']).toBe('no-store');
+      // Never in an address.
+      expect((await h.call('GET', '/search/complete?q=which')).statusCode).toBe(404);
+      expect((await h.call('POST', '/search/complete', undefined, {})).statusCode).toBe(400);
+      expect((await h.call('POST', '/search/complete', undefined, { q: 'a'.repeat(151) })).statusCode).toBe(400);
     } finally {
       on = false;
     }

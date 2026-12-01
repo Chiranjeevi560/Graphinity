@@ -1,0 +1,31 @@
+# Is the live API answering? From outside, because Graphinity's own alerts are sent by the API
+# and go silent with it: it was down for weeks in late 2026 and nobody was told. A failed run makes
+# GitHub email the owner. Each check also reads the database, which keeps a free one from pausing.
+name: Uptime
+on:
+  schedule:
+    # Twice a day: enough to notice, few enough emails to be read.
+    - cron: '17 3,15 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  health:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Ask the API for its health
+        env:
+          API_HEALTH_URL: https://graphinity-dbm3.onrender.com/health
+        run: |
+          # A sleeping free instance takes about a minute to wake, so one slow answer isn't an outage.
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 100 -o body.txt -w '%{http_code}' "$API_HEALTH_URL" || true)
+            if [ "$code" = 200 ] && grep -q '"status":"ok"' body.txt; then
+              echo "The API is answering."
+              exit 0
+            fi
+            echo "Attempt $attempt: HTTP ${code:-none}"
+            sleep 20
+          done
+          echo "::error::The live API isn't answering. Check Render, then Supabase (docs/RUNBOOK.md, 'The site says Graphinity isn't responding')."
+          exit 1

@@ -68,7 +68,10 @@ async function advertiser() {
   const owner = await member();
   const res = await h.call('POST', '/ads/advertisers', owner.token, { name: `Shop ${String(n)}`, country: 'IN' });
   expect(res.statusCode).toBe(201);
-  return { owner, id: res.json<{ advertiser: { id: string } }>().advertiser.id };
+  const id = res.json<{ advertiser: { id: string } }>().advertiser.id;
+  // Approved, as a moderator would.
+  await h.t.owner.query("UPDATE app.ad_advertisers SET status = 'active' WHERE public_id = $1", [id]);
+  return { owner, id };
 }
 
 function webhook(event: object, opts: { secret?: string; eventId?: string; signature?: string } = {}) {
@@ -363,6 +366,48 @@ describe('payments', () => {
       );
       expect(await sweepStalePayments(h.t.database)).toBeGreaterThanOrEqual(1);
       for (const r of rows) expect((await stored(r.id)).status).toBe(r.old ? 'failed' : 'creating');
+    } finally {
+      await setPayments(false);
+    }
+  });
+
+  it('refuse a suspended business, a blocked account, and a sixth open link; give an open link back', async () => {
+    await setPayments(true);
+    try {
+      const a = await advertiser();
+      const ask = () => h.call('POST', `/ads/advertisers/${a.id}/payments`, a.owner.token, { amountPaise: 50000 });
+      const first = await ask();
+      expect(first.statusCode).toBe(201);
+      const list = (await h.call('GET', `/ads/advertisers/${a.id}/payments`, a.owner.token)).json<{
+        payments: Array<{ url: string | null }>;
+      }>();
+      expect(list.payments[0]?.url).toBe(first.json<{ payment: { url: string } }>().payment.url);
+      await h.t.owner.query("UPDATE app.ad_advertisers SET status = 'suspended' WHERE public_id = $1", [a.id]);
+      expect((await ask()).statusCode).toBe(403);
+      await h.t.owner.query("UPDATE app.ad_advertisers SET status = 'active' WHERE public_id = $1", [a.id]);
+      await h.t.owner.query('INSERT INTO app.blocks (profile_id) VALUES ($1)', [a.owner.id]);
+      expect((await ask()).statusCode).toBe(403);
+      await h.t.owner.query('DELETE FROM app.blocks WHERE profile_id = $1', [a.owner.id]);
+      for (let i = 0; i < 4; i++) expect((await ask()).statusCode).toBe(201);
+      expect((await ask()).json()).toMatchObject({ error: 'too_many_open' });
+    } finally {
+      await setPayments(false);
+    }
+  });
+
+  it('keep no business name or payable page once its only owner’s account is deleted', async () => {
+    await setPayments(true);
+    try {
+      const a = await advertiser();
+      const id = (
+        await h.call('POST', `/ads/advertisers/${a.id}/payments`, a.owner.token, { amountPaise: 50000 })
+      ).json<{ payment: { id: string } }>().payment.id;
+      await h.t.owner.query('DELETE FROM app.profiles WHERE id = $1', [a.owner.id]);
+      const { rows } = await h.t.owner.query(
+        'SELECT advertiser_id, link_url, created_by FROM app.payments WHERE public_id = $1',
+        [id],
+      );
+      expect(rows).toEqual([{ advertiser_id: null, link_url: null, created_by: null }]);
     } finally {
       await setPayments(false);
     }

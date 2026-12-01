@@ -631,7 +631,7 @@ untracked and unshared, whatever the person chose.
 
 ## Search suggestions (ADR 0035), off by default
 
-- **`GET /search/complete?q=`** (1 to 150 characters, signed in or not): `{ suggestions: [string] }`, up to five ways to
+- **`POST /search/complete { q }`** (1 to 150 characters, signed in or not): `{ suggestions: [string] }`, up to five ways to
   finish what was typed, from wording three or more visible questions share. 404 `completion_off` while the switch is
   off. `cache-control: public, max-age=300`. Nothing typed is stored or logged.
 
