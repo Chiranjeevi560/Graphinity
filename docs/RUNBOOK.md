@@ -333,7 +333,8 @@ GitHub turns scheduled workflows off after 60 days without activity in a public 
 2. **Supabase** (dashboard → your project): a free project is paused after about a week of low activity. Its address then
    stops resolving and the API can't start. Click **Resume project** and wait until it's ready. Supabase says a paused project
    can be restored for up to a year.
-3. **Render → Manual Deploy → Restart service**, since it gave up while the database was away. Check `/health` says `ok`.
+3. The API keeps trying and comes back by itself within about a minute. If it doesn't, **Render → Manual Deploy → Restart service**.
+   Check `/health` says `ok`.
 4. **Cloudflare Worker** (keep-awake): make sure its cron trigger is still on, or both will sleep again.
 
 ### Reaching the database

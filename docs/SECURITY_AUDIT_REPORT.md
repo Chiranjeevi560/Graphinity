@@ -53,7 +53,7 @@ Everything below was checked against the code, then fixed with a test, in migrat
 | Found | Severity | Now |
 |---|---|---|
 | Nothing outside the API noticed it was down, for weeks | High | `uptime.yml` checks from GitHub twice a day |
-| An unreachable database ended the process, over and over | High | It waits, answering 503 at once; only an unsafe login exits |
+| An unreachable database ended the process, over and over | High | It waits, answering 503 at once; only an unsafe login exits. Render still restarts it every minute of a long outage, and each start tries again |
 | Nightly backups would have been downloadable from a public repository | High | The workflow runs only while private; local backups documented |
 | The documented recovery command couldn't read the backups | High | `db-restore.mjs --decrypt-to`, tried with a wrong passphrase and a changed file |
 | Search suggestions trained on people who hadn't agreed (off) | High | Only `model_training` consent |
@@ -70,6 +70,14 @@ Everything below was checked against the code, then fixed with a test, in migrat
 
 Not fixed, on purpose: hidden wording can be suggested until the next hourly rebuild; old unpaid payment records are kept. Keep-awake uses 744
 of Render's 750 free hours in a 31-day month, so a second service or overlapping deploys can suspend the API: the owner's setting.
+
+### Re-audit of those fixes
+
+A fresh reviewer read only the fix commit: nothing critical or high, two medium and nine low. Fixed: the false claim above, the backup
+workflow reading a field scheduled runs don't have, preflight during a wait, a dead connection hanging the wait, early SIGTERM, the
+two-owners and late-link races, a daily payment cap, decrypting through an existing file. Accepted: the click-token cap is shared by a
+link's readers; a program's old signed report could count again after 13 months; a deleted business's open Razorpay link isn't cancelled.
+These last fixes were tested but not reviewed again.
 
 ## Scanners
 

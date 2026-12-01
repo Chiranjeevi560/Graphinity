@@ -87,6 +87,11 @@ const db = createDatabase(config.databaseUrl, {
 });
 // Refuse to start as an all-powerful database login: row-level security
 // would be silently skipped.
+// The full shutdown, below, needs the server; until then there is nothing to finish. As a container's first
+// process, Node ignores these unless told.
+const exitNow = () => process.exit(0);
+process.once('SIGTERM', exitNow);
+process.once('SIGINT', exitNow);
 try {
   const { host, port, webOrigin } = config;
   await waitForDatabase(() => db.assertRestricted(), {
@@ -823,6 +828,7 @@ app.addHook('onClose', (_instance, done) => {
 // closing is logged and still ends the process, and a stuck close can't
 // keep it alive forever.
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.off(signal, exitNow);
   process.once(signal, () => {
     app.log.info({ signal }, 'shutting down');
     setTimeout(() => process.exit(1), 25_000).unref();

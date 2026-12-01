@@ -70,6 +70,11 @@ BEGIN
         AND p.status IN ('creating', 'created', 'partially_paid') AND p.created_at > clock_timestamp() - interval '7 days') >= 5 THEN
       RAISE EXCEPTION 'at most five open payments' USING ERRCODE = 'check_violation';
     END IF;
+    -- Failed asks too: each is a permanent row, and Razorpay may still make a link after our timeout.
+    IF (SELECT count(*) FROM app.payments p WHERE p.advertiser_id = NEW.advertiser_id
+        AND p.created_at > clock_timestamp() - interval '1 day') >= 20 THEN
+      RAISE EXCEPTION 'at most twenty payments a day' USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   RETURN NEW;
 END
@@ -85,6 +90,8 @@ CREATE OR REPLACE FUNCTION app.payments_unlink_ownerless() RETURNS trigger
   SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
+  -- Two last owners leaving at once must not each see the other.
+  PERFORM 1 FROM app.ad_advertisers a WHERE a.id = OLD.advertiser_id FOR UPDATE;
   IF OLD.role = 'owner' AND NOT EXISTS (
     SELECT 1 FROM app.ad_advertiser_members m WHERE m.advertiser_id = OLD.advertiser_id AND m.role = 'owner') THEN
     UPDATE app.payments SET advertiser_id = NULL, link_url = NULL WHERE advertiser_id = OLD.advertiser_id;

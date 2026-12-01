@@ -60,7 +60,7 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: PaymentsDeps) 
         reply,
         409,
         'too_many_open',
-        'Five payments are already open. Pay one of those, or wait for it to expire.',
+        'Too many payments are open or were asked for today. Pay one of those, or try tomorrow.',
       );
     const payment = made;
     let link;
@@ -87,7 +87,8 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: PaymentsDeps) 
       // The webhook may have got here first (it adopts the link from Razorpay's signed event): keep what it recorded.
       q.query(
         `UPDATE app.payments SET status = CASE WHEN status = 'creating' THEN 'created' ELSE status END,
-           provider_link_id = coalesce(provider_link_id, $2), link_url = coalesce(link_url, $3) WHERE id = $1`,
+           provider_link_id = coalesce(provider_link_id, $2), link_url = CASE WHEN advertiser_id IS NOT NULL OR org_id IS NOT NULL THEN coalesce(link_url, $3) END
+         WHERE id = $1`,
         [payment.id, link.id, link.url],
       ),
     );

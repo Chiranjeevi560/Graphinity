@@ -1,6 +1,7 @@
 // Payments (ADR 0034) through the real server and Postgres as the restricted role, against a stand-in for Razorpay
 // that answers as its documentation says and signs webhooks with the same algorithm. Off by default; only the owner
 // of an advertiser (or the platform) asks; only a correctly signed webhook marks anything paid, once, and forward only.
+import pg from 'pg';
 import { createHmac, randomBytes } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { RazorpayKeys } from '../src/config.ts';
@@ -390,6 +391,58 @@ describe('payments', () => {
       await h.t.owner.query('DELETE FROM app.blocks WHERE profile_id = $1', [a.owner.id]);
       for (let i = 0; i < 4; i++) expect((await ask()).statusCode).toBe(201);
       expect((await ask()).json()).toMatchObject({ error: 'too_many_open' });
+      // Failed asks count toward a day's twenty.
+      await h.t.owner.query(
+        `UPDATE app.payments SET status = 'failed' WHERE advertiser_id = (SELECT id FROM app.ad_advertisers WHERE public_id = $1)`,
+        [a.id],
+      );
+      for (let i = 0; i < 15; i++) {
+        expect((await ask()).statusCode).toBe(201);
+        await h.t.owner.query(
+          `UPDATE app.payments SET status = 'failed' WHERE advertiser_id = (SELECT id FROM app.ad_advertisers WHERE public_id = $1)`,
+          [a.id],
+        );
+      }
+      expect((await ask()).json()).toMatchObject({ error: 'too_many_open' });
+    } finally {
+      await setPayments(false);
+    }
+  });
+
+  it('unlink even when two last owners leave at the same moment', async () => {
+    await setPayments(true);
+    try {
+      const a = await advertiser();
+      const second = await member();
+      await h.t.owner.query(
+        "INSERT INTO app.ad_advertiser_members (advertiser_id, profile_id, role) SELECT id, $2, 'owner' FROM app.ad_advertisers WHERE public_id = $1",
+        [a.id, second.id],
+      );
+      const id = (
+        await h.call('POST', `/ads/advertisers/${a.id}/payments`, a.owner.token, { amountPaise: 50000 })
+      ).json<{ payment: { id: string } }>().payment.id;
+      const [one, two] = [
+        new pg.Client({ connectionString: h.t.ownerUrl }),
+        new pg.Client({ connectionString: h.t.ownerUrl }),
+      ];
+      await Promise.all([one.connect(), two.connect()]);
+      try {
+        await one.query('BEGIN');
+        await two.query('BEGIN');
+        const leave = 'DELETE FROM app.ad_advertiser_members WHERE profile_id = $1';
+        await one.query(leave, [a.owner.id]);
+        const waiting = two.query(leave, [second.id]);
+        await new Promise(r => setTimeout(r, 100));
+        await one.query('COMMIT');
+        await waiting;
+        await two.query('COMMIT');
+      } finally {
+        await Promise.all([one.end(), two.end()]);
+      }
+      const { rows } = await h.t.owner.query('SELECT advertiser_id, link_url FROM app.payments WHERE public_id = $1', [
+        id,
+      ]);
+      expect(rows).toEqual([{ advertiser_id: null, link_url: null }]);
     } finally {
       await setPayments(false);
     }

@@ -9,11 +9,15 @@ import { homedir } from 'node:os';
 import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { decryptToFile, isAuthenticated } from '../apps/api/src/backup-crypto.ts';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const [file, name, target] = process.argv.slice(2);
 // For recovering production by hand (docs/RUNBOOK.md): the dump, decrypted and verified, readable by this user only.
 if (file && name === '--decrypt-to' && target) {
+  if (!existsSync(file)) {
+    console.error('There is no backup by that name.');
+    process.exit(1);
+  }
   if (existsSync(target)) {
     console.error('That file already exists; choose a new name.');
     process.exit(1);
@@ -22,16 +26,27 @@ if (file && name === '--decrypt-to' && target) {
     console.error('That backup is in the old, unauthenticated format.');
     process.exit(1);
   }
-  const part = `${target}.part`;
+  // In a new folder only this user can open, beside the target so the move is one step: nothing there beforehand to
+  // write through, and gone if this is stopped half-way.
+  const work = mkdtempSync(join(dirname(target), '.graphinity-decrypt-'));
+  for (const signal of ['SIGINT', 'SIGTERM'])
+    process.on(signal, () => {
+      rmSync(work, { recursive: true, force: true });
+      process.exit(1);
+    });
+  let done = false;
   try {
-    await decryptToFile(file, part, process.env.BACKUP_PASSPHRASE ?? '');
-    chmodSync(part, 0o600);
-    renameSync(part, target);
+    const plain = join(work, 'dump');
+    await decryptToFile(file, plain, process.env.BACKUP_PASSPHRASE ?? '');
+    chmodSync(plain, 0o600);
+    renameSync(plain, target);
+    done = true;
   } catch {
-    rmSync(part, { force: true });
     console.error('Not decrypted: a wrong passphrase, or a damaged or changed file.');
-    process.exit(1);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
+  if (!done) process.exit(1);
   console.log('Decrypted. Delete the file when you are done: it holds everything in the database.');
   process.exit(0);
 }

@@ -9,7 +9,6 @@ permissions:
   contents: read
 jobs:
   backup:
-    if: ${{ github.event.repository.private == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -19,7 +18,19 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .nvmrc
+      # Asked, not read from the event: a scheduled run's event doesn't carry the repository.
+      - name: Is the repository private?
+        id: where
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
+          echo "private=$private" >> "$GITHUB_OUTPUT"
+          if [ "$private" != true ]; then
+            echo "::warning::No backup was made: anyone could download it from a public repository. Run npm run db:backup on your computer (docs/RUNBOOK.md)."
+          fi
       - name: Encrypted dump
+        if: steps.where.outputs.private == 'true'
         id: dump
         env:
           BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}

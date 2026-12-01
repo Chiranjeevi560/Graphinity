@@ -72,6 +72,24 @@ describe('waiting for the database', () => {
     expect(released).toBe(1);
   });
 
+  it('treats a check that never answers as an outage, so it still holds the port', async () => {
+    let calls = 0;
+    const codes: string[] = [];
+    await waitForDatabase(
+      () => {
+        calls += 1;
+        return calls === 1 ? new Promise<void>(() => undefined) : Promise.resolve();
+      },
+      {
+        checkTimeoutMs: 20,
+        sleep: () => Promise.resolve(),
+        onWait: code => codes.push(code),
+        hold: () => Promise.resolve(() => Promise.resolve()),
+      },
+    );
+    expect(codes).toEqual(['ETIMEDOUT']);
+  });
+
   it('answers 503 at once while it holds, then frees the port for the real server', async () => {
     const port = await freePort();
     const release = await holdPort('127.0.0.1', port, 'https://site.example');
@@ -79,6 +97,9 @@ describe('waiting for the database', () => {
     expect(res.status).toBe(503);
     expect(res.headers.get('access-control-allow-origin')).toBe('https://site.example');
     expect(await res.json()).toMatchObject({ status: 'unavailable' });
+    const preflight = await fetch(`http://127.0.0.1:${String(port)}/me`, { method: 'OPTIONS' });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-headers')).toBe('authorization, content-type');
     await release();
     const again = await holdPort('127.0.0.1', port, 'x');
     await expect(holdPort('127.0.0.1', port, 'x')).rejects.toThrow();
